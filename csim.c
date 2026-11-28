@@ -58,8 +58,64 @@ static void usage(const char *prog)
  */
 static void access_cache(uint64_t addr)
 {
-    (void)addr;
-    (void)tick;
+    tick++;
+    /* 1. 解析地址：计算组索引和 tag */
+    // 注意 s 可能为 0，此时 (1 << s) - 1 等于 0，组索引就是 0，位运算完全没问题
+    int set_index = (addr >> b) & ((1 << s) - 1);
+    
+    // 处理边界情况：如果 s + b 刚好等于 64 位，不能直接右移 64 位（C语言未定义行为）
+    uint64_t tag;
+    if (s + b == 64) {
+        tag = 0;
+    } else {
+        tag = addr >> (s + b);
+    }
+
+    /* 计算当前组在扁平化一维数组中的起始位置 */
+    line_t *set = &cache[(size_t)set_index * E];
+
+    /* 2. 查找是否命中 (Hit) */
+    for (int i = 0; i < E; i++) {
+        if (set[i].valid && set[i].tag == tag) {
+            hits++;
+            set[i].last_used = tick; // 更新 LRU 时间戳
+            if (verbose) printf(" hit");
+            return;
+        }
+    }
+
+    /* 3. 未命中 (Miss) */
+    misses++;
+
+    /* 3.1 找空闲行 (Cold Miss) */
+    for (int i = 0; i < E; i++) {
+        if (!set[i].valid) {
+            set[i].valid = 1;
+            set[i].tag = tag;
+            set[i].last_used = tick;
+            if (verbose) printf(" miss");
+            return;
+        }
+    }
+
+    /* 3.2 组满了，触发驱逐 (Eviction) */
+    evictions++;
+    
+    // 寻找组内 last_used 最小（最久未使用）的行
+    int lru_index = 0;
+    uint64_t min_time = set[0].last_used;
+    for (int i = 1; i < E; i++) {
+        if (set[i].last_used < min_time) {
+            min_time = set[i].last_used;
+            lru_index = i;
+        }
+    }
+
+    // 替换掉这一行
+    set[lru_index].tag = tag;
+    set[lru_index].last_used = tick;
+    
+    if (verbose) printf(" miss eviction");
 }
 
 /* replay - run every data access in the trace through the cache */
